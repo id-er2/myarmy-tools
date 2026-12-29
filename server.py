@@ -15,11 +15,10 @@ TOOLS = {
 }
 
 
-def fetch_tool(name):
+def ensure_dir(name):
     d = os.path.join(BASE, name)
-    script = os.path.join(d, TOOLS[name])
-    if os.path.isfile(script):
-        return script
+    if os.path.isdir(d) and os.listdir(d):
+        return d
     os.makedirs(BASE, exist_ok=True)
     url = "https://codeload.github.com/%s/%s/zip/refs/heads/main" % (OWNER, name)
     with urllib.request.urlopen(url, timeout=45) as r:
@@ -29,6 +28,14 @@ def fetch_tool(name):
     root = os.path.join(BASE, "%s-main" % name)
     if os.path.isdir(root) and not os.path.isdir(d):
         os.rename(root, d)
+    return d
+
+
+def fetch_tool(name):
+    d = ensure_dir(name)
+    script = os.path.join(d, TOOLS[name])
+    if os.path.isfile(script):
+        return script
     if not os.path.isfile(script):
         for cur, _dirs, files in os.walk(d):
             if TOOLS[name] in files:
@@ -66,7 +73,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "version": 2, "kv": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 3, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
@@ -99,15 +106,23 @@ class H(BaseHTTPRequestHandler):
                 args = [str(body["arg"])] + args
             if tool not in TOOLS:
                 return self._send(400, {"ok": False, "error": "unknown tool", "tools": sorted(TOOLS)})
-            script = fetch_tool(tool)
-            cmd = ["python3", script] + args
+            if tool == "passgen" and (not args or args[0] not in ("password", "phrase")):
+                args = ["password"] + args
+            if tool == "netlab":
+                workdir = ensure_dir(tool)
+                script = None
+                cmd = ["python3", "-m", "netlab"] + args
+            else:
+                workdir = None
+                script = fetch_tool(tool)
+                cmd = ["python3", script] + args
             want_json = body.get("json", True)
             if want_json:
                 cmd.append("--json")
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=workdir)
             if want_json and p.returncode != 0 and "unrecognized arguments: --json" in (p.stderr or ""):
-                cmd = ["python3", script] + args
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                cmd = cmd[:-1]
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=workdir)
             out = (p.stdout or "").strip()
             try:
                 data = json.loads(out)
