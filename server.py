@@ -66,7 +66,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 2, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
