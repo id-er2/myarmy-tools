@@ -37,6 +37,22 @@ def fetch_tool(name):
     return script
 
 
+KV = os.path.join(BASE, "kv.json")
+
+def kv_load():
+    try:
+        with open(KV, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def kv_save(d):
+    tmp = KV + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, KV)
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         try:
@@ -54,10 +70,27 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/run":
+            if self.path not in ("/run", "/kv"):
                 return self._send(404, {"ok": False, "error": "not found"})
             if KEY and self.headers.get("x-tools-key") != KEY:
                 return self._send(401, {"ok": False, "error": "unauthorized"})
+            if self.path == "/kv":
+                n = int(self.headers.get("content-length", "0") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                op = str(body.get("op", "get"))
+                key = str(body.get("key", ""))
+                data = kv_load()
+                if op == "set":
+                    data[key] = body.get("value")
+                    kv_save(data)
+                    return self._send(200, {"ok": True, "key": key})
+                if op == "del":
+                    data.pop(key, None)
+                    kv_save(data)
+                    return self._send(200, {"ok": True, "key": key})
+                if op == "list":
+                    return self._send(200, {"ok": True, "keys": sorted(data.keys())})
+                return self._send(200, {"ok": True, "key": key, "value": data.get(key)})
             n = int(self.headers.get("content-length", "0") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
             tool = str(body.get("tool", ""))
