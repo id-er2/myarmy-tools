@@ -68,9 +68,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"ok": False, "error": "unknown tool", "tools": sorted(TOOLS)})
             script = fetch_tool(tool)
             cmd = ["python3", script] + args
-            if body.get("json", True):
+            want_json = body.get("json", True)
+            if want_json:
                 cmd.append("--json")
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if want_json and p.returncode != 0 and "unrecognized arguments: --json" in (p.stderr or ""):
+                cmd = ["python3", script] + args
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             out = (p.stdout or "").strip()
             try:
                 data = json.loads(out)
