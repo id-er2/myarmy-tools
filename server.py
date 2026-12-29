@@ -1,4 +1,4 @@
-import io, json, os, subprocess, urllib.request, zipfile
+import io, json, os, socket, ssl, subprocess, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ.get("TOOLS_KEY", "")
@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "version": 3, "kv": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 4, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
@@ -107,7 +107,22 @@ class H(BaseHTTPRequestHandler):
             if tool not in TOOLS:
                 return self._send(400, {"ok": False, "error": "unknown tool", "tools": sorted(TOOLS)})
             if tool == "passgen" and (not args or args[0] not in ("password", "phrase")):
-                args = ["password"] + args
+                if args and args[0].isdigit():
+                    args = ["password", "--length", args[0]] + args[1:]
+                else:
+                    args = ["password"] + args
+            if tool == "certinfo" and args and not os.path.isfile(args[0]):
+                target = args[0].split("://")[-1].split("/")[0]
+                host, _, port = target.partition(":")
+                port = int(port or 443)
+                ctx = ssl.create_default_context()
+                with socket.create_connection((host, port), timeout=15) as sock:
+                    with ctx.wrap_socket(sock, server_hostname=host) as ss:
+                        pem = ssl.DER_cert_to_PEM_cert(ss.getpeercert(True))
+                tmp = os.path.join("/tmp", "cert_%s.pem" % host)
+                with open(tmp, "w", encoding="ascii") as f:
+                    f.write(pem)
+                args = [tmp] + args[1:]
             if tool == "netlab":
                 workdir = ensure_dir(tool)
                 script = None
