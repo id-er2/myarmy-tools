@@ -1,8 +1,9 @@
-import json, os, subprocess
+import io, json, os, subprocess, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ.get("TOOLS_KEY", "")
 BASE = os.environ.get("TOOLS_DIR", "/opt/tools")
+OWNER = "id-er2"
 TOOLS = {
     "headercheck": "headercheck.py", "dnslookup": "dnslookup.py", "cidr": "cidr.py",
     "hashcheck": "hashcheck.py", "passcheck": "passcheck.py", "passgen": "passgen.py",
@@ -14,64 +15,73 @@ TOOLS = {
 }
 
 
-def ensure(name):
+def fetch_tool(name):
     d = os.path.join(BASE, name)
-    if not os.path.isdir(d):
-        os.makedirs(BASE, exist_ok=True)
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "https://github.com/id-er2/%s.git" % name, d],
-            check=False, timeout=180,
-        )
-    return os.path.join(d, TOOLS[name])
+    script = os.path.join(d, TOOLS[name])
+    if os.path.isfile(script):
+        return script
+    os.makedirs(BASE, exist_ok=True)
+    url = "https://codeload.github.com/%s/%s/zip/refs/heads/main" % (OWNER, name)
+    with urllib.request.urlopen(url, timeout=45) as r:
+        blob = r.read()
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        z.extractall(BASE)
+    root = os.path.join(BASE, "%s-main" % name)
+    if os.path.isdir(root) and not os.path.isdir(d):
+        os.rename(root, d)
+    if not os.path.isfile(script):
+        for cur, _dirs, files in os.walk(d):
+            if TOOLS[name] in files:
+                return os.path.join(cur, TOOLS[name])
+        raise RuntimeError("script not found in %s" % name)
+    return script
 
 
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
-        b = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("content-type", "application/json; charset=utf-8")
-        self.send_header("content-length", str(len(b)))
-        self.end_headers()
-        self.wfile.write(b)
+        try:
+            b = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json; charset=utf-8")
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        except Exception:
+            pass
 
     def do_GET(self):
         self._send(200, {"ok": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
-        if self.path != "/run":
-            return self._send(404, {"ok": False, "error": "not found"})
-        if KEY and self.headers.get("x-tools-key") != KEY:
-            return self._send(401, {"ok": False, "error": "unauthorized"})
-        n = int(self.headers.get("content-length", "0") or 0)
         try:
+            if self.path != "/run":
+                return self._send(404, {"ok": False, "error": "not found"})
+            if KEY and self.headers.get("x-tools-key") != KEY:
+                return self._send(401, {"ok": False, "error": "unauthorized"})
+            n = int(self.headers.get("content-length", "0") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
-        except Exception:
-            return self._send(400, {"ok": False, "error": "bad json"})
-        tool = str(body.get("tool", ""))
-        args = [str(a) for a in (body.get("args") or [])]
-        if body.get("arg"):
-            args = [str(body["arg"])] + args
-        if tool not in TOOLS:
-            return self._send(400, {"ok": False, "error": "unknown tool", "tools": sorted(TOOLS)})
-        script = ensure(tool)
-        cmd = ["python3", script] + args
-        if body.get("json", True):
-            cmd.append("--json")
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+            tool = str(body.get("tool", ""))
+            args = [str(a) for a in (body.get("args") or [])]
+            if body.get("arg"):
+                args = [str(body["arg"])] + args
+            if tool not in TOOLS:
+                return self._send(400, {"ok": False, "error": "unknown tool", "tools": sorted(TOOLS)})
+            script = fetch_tool(tool)
+            cmd = ["python3", script] + args
+            if body.get("json", True):
+                cmd.append("--json")
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             out = (p.stdout or "").strip()
             try:
                 data = json.loads(out)
             except Exception:
                 data = {"raw": out[:4000]}
-            return self._send(200, {
-                "ok": p.returncode == 0, "tool": tool, "code": p.returncode,
-                "result": data, "stderr": (p.stderr or "").strip()[:600],
-            })
+            return self._send(200, {"ok": p.returncode == 0, "tool": tool, "code": p.returncode,
+                                    "result": data, "stderr": (p.stderr or "").strip()[:600]})
         except subprocess.TimeoutExpired:
             return self._send(504, {"ok": False, "error": "timeout"})
         except Exception as e:
-            return self._send(500, {"ok": False, "error": str(e)[:300]})
+            return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:300])})
 
 
 if __name__ == "__main__":
