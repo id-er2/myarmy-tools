@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "version": 4, "kv": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 5, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
@@ -111,7 +111,7 @@ class H(BaseHTTPRequestHandler):
                     args = ["password", "--length", args[0]] + args[1:]
                 else:
                     args = ["password"] + args
-            if tool == "certinfo" and args and not os.path.isfile(args[0]):
+            if tool == "certinfo" and args and not args[0].startswith("-") and not os.path.isfile(args[0]):
                 target = args[0].split("://")[-1].split("/")[0]
                 host, _, port = target.partition(":")
                 port = int(port or 443)
