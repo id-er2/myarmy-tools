@@ -1,4 +1,4 @@
-import io, json, os, socket, ssl, subprocess, urllib.request, zipfile
+import base64, io, json, os, socket, ssl, subprocess, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ.get("TOOLS_KEY", "")
@@ -73,10 +73,27 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "version": 5, "kv": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 6, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
+            if self.path == "/upload":
+                n = int(self.headers.get("content-length", "0") or 0)
+                if n > 12 * 1024 * 1024:
+                    return self._send(413, {"ok": False, "error": "file too large (max 12MB)"})
+                body = json.loads(self.rfile.read(n) or b"{}")
+                raw = str(body.get("data") or "")
+                if raw.startswith("data:") and "," in raw[:80]:
+                    raw = raw.split(",", 1)[1]
+                blob = base64.b64decode(raw)
+                name = str(body.get("name") or "file.bin")
+                safe = "".join(ch for ch in name if ch.isalnum() or ch in "._-")[-60:] or "file.bin"
+                updir = os.path.join(BASE, "uploads")
+                os.makedirs(updir, exist_ok=True)
+                path = os.path.join(updir, "%s_%s" % (uuid.uuid4().hex[:8], safe))
+                with open(path, "wb") as f:
+                    f.write(blob)
+                return self._send(200, {"ok": True, "path": path, "name": safe, "bytes": len(blob)})
             if self.path not in ("/run", "/kv"):
                 return self._send(404, {"ok": False, "error": "not found"})
             if KEY and self.headers.get("x-tools-key") != KEY:
