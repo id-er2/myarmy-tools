@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        self._send(200, {"ok": True, "version": 6, "kv": True, "tools": sorted(TOOLS)})
+        self._send(200, {"ok": True, "version": 7, "kv": True, "tools": sorted(TOOLS)})
 
     def do_POST(self):
         try:
@@ -94,6 +94,53 @@ class H(BaseHTTPRequestHandler):
                 with open(path, "wb") as f:
                     f.write(blob)
                 return self._send(200, {"ok": True, "path": path, "name": safe, "bytes": len(blob)})
+            if self.path == "/pdftotext":
+                n = int(self.headers.get("content-length", "0") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                path = str(body.get("path") or "")
+                if not os.path.isfile(path):
+                    return self._send(400, {"ok": False, "error": "file not found"})
+                try:
+                    from pypdf import PdfReader
+                except Exception as e:
+                    return self._send(500, {"ok": False, "error": "pypdf missing: %s" % e})
+                try:
+                    reader = PdfReader(path)
+                    pages = []
+                    for pg in reader.pages[:40]:
+                        pages.append(pg.extract_text() or "")
+                    text = "\n".join(pages).strip()
+                    limit = int(body.get("limit") or 12000)
+                    return self._send(200, {"ok": True, "pages": len(reader.pages),
+                                            "chars": len(text), "text": text[:limit]})
+                except Exception as e:
+                    return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])})
+            if self.path == "/ytdl":
+                n = int(self.headers.get("content-length", "0") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                url = str(body.get("url") or "")
+                if not url.startswith("http"):
+                    return self._send(400, {"ok": False, "error": "bad url"})
+                outdir = os.path.join(BASE, "dl")
+                os.makedirs(outdir, exist_ok=True)
+                cmd = ["yt-dlp", "--no-playlist", "-f", "b", "--no-warnings",
+                       "-o", os.path.join(outdir, "%(id)s.%(ext)s"), url]
+                try:
+                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                except FileNotFoundError:
+                    return self._send(500, {"ok": False, "error": "yt-dlp not installed"})
+                except subprocess.TimeoutExpired:
+                    return self._send(504, {"ok": False, "error": "yt-dlp timeout"})
+                files = []
+                if os.path.isdir(outdir):
+                    files = sorted((os.path.join(outdir, f) for f in os.listdir(outdir)),
+                                   key=lambda f: os.path.getmtime(f), reverse=True)
+                newest = files[0] if files else None
+                return self._send(200, {"ok": p.returncode == 0, "code": p.returncode,
+                                        "file": newest,
+                                        "bytes": (os.path.getsize(newest) if newest else 0),
+                                        "stdout": (p.stdout or "")[-700:],
+                                        "stderr": (p.stderr or "")[-900:]})
             if self.path not in ("/run", "/kv"):
                 return self._send(404, {"ok": False, "error": "not found"})
             if KEY and self.headers.get("x-tools-key") != KEY:

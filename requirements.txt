@@ -1,1 +1,3 @@
 cryptography
+pypdf
+yt-dlp
